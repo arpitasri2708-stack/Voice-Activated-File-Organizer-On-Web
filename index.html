@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full bg-gray-900 text-white">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice File Mover</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles */
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        /* Style for the file list items */
+        .file-item {
+            @apply px-4 py-3 bg-gray-700 border border-gray-600 rounded-lg shadow-sm text-gray-200 hover:bg-gray-600 transition-colors duration-150;
+        }
+        /* Custom focus ring for the button */
+        .btn-primary:focus {
+            @apply ring-4 ring-blue-500 ring-opacity-50 outline-none;
+        }
+        /* Simple pulse animation for listening */
+        .listening-pulse {
+            animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: .7; }
+        }
+    </style>
+</head>
+<body class="h-full flex items-center justify-center p-4 md:p-8">
+
+    <div class="w-full max-w-5xl mx-auto bg-gray-800 shadow-2xl rounded-lg p-6 md:p-8">
+        
+        <!-- Header -->
+        <header class="mb-6 text-center">
+            <h1 class="text-3xl font-bold text-white">Voice File Mover</h1>
+            <p class="text-lg text-gray-400 mt-2">Use your voice to move files between directories.</p>
+        </header>
+
+        <!-- Control Bar -->
+        <div class="flex flex-col md:flex-row items-center justify-center gap-4 mb-6 p-4 bg-gray-700 rounded-lg">
+            <button id="listenButton" class="w-full md:w-auto bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-lg transition-all duration-200 btn-primary shadow-lg flex items-center justify-center gap-2">
+                <!-- SVG Microphone Icon -->
+                <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" d="M7 4a3 3 0 016 0v4a3 3 0 11-6 0V4zm4 10.93A7.001 7.001 0 0017 8a1 1 0 10-2 0a5 5 0 01-5 5a5 5 0 01-5-5a1 1 0 10-2 0a7.001 7.001 0 006 6.93V17H6a1 1 0 100 2h8a1 1 0 100-2h-3v-2.07z" clip-rule="evenodd"></path></svg>
+                <span id="listenButtonText">Start Listening</span>
+            </button>
+            <div id="statusBar" class="flex-grow text-center md:text-left text-gray-300 px-4 py-2 bg-gray-800 rounded-md min-h-[44px] flex items-center justify-center md:justify-start">
+                Click "Start Listening" to begin.
+            </div>
+        </div>
+
+        <!-- Directory Panes -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
+            
+            <!-- Directory A (Left) -->
+            <div>
+                <h2 id="dirALabel" class="text-xl font-semibold text-gray-200 mb-4">Directory A</h2>
+                <div id="dirAList" class="space-y-3 h-80 overflow-y-auto bg-gray-900 p-4 rounded-lg border border-gray-700">
+                    <!-- Files will be populated by JS -->
+                </div>
+            </div>
+
+            <!-- Directory B (Right) -->
+            <div>
+                <h2 id="dirBLabel" class="text-xl font-semibold text-gray-200 mb-4">Directory B</h2>
+                <div id="dirBList" class="space-y-3 h-80 overflow-y-auto bg-gray-900 p-4 rounded-lg border border-gray-700">
+                    <!-- Files will be populated by JS -->
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            // --- DOM Elements ---
+            const listenButton = document.getElementById('listenButton');
+            const listenButtonText = document.getElementById('listenButtonText');
+            const statusBar = document.getElementById('statusBar');
+            const dirALabel = document.getElementById('dirALabel');
+            const dirBLabel = document.getElementById('dirBLabel');
+            const dirAList = document.getElementById('dirAList');
+            const dirBList = document.getElementById('dirBList');
+
+            // --- API URL ---
+            const API_BASE_URL = 'http://127.0.0.1:5000';
+
+            // --- Speech Recognition Setup ---
+            // Check for browser support
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            let recognition;
+
+            if (SpeechRecognition) {
+                recognition = new SpeechRecognition();
+                recognition.continuous = false; // Stop after one phrase
+                recognition.lang = 'en-US';
+                recognition.interimResults = false;
+                recognition.maxAlternatives = 1;
+            } else {
+                // Browser doesn't support Web Speech API
+                listenButton.disabled = true;
+                listenButtonText.textContent = 'Not Supported';
+                updateStatus('Speech recognition not supported by this browser.', 'error');
+                return;
+            }
+
+            // --- State ---
+            let isListening = false;
+
+            // --- Functions ---
+
+            /**
+             * Updates the status bar with a message and style.
+             * @param {string} message - The text to display.
+             * @param {'info' | 'error' | 'success'} [type='info'] - The message type for styling.
+             */
+            function updateStatus(message, type = 'info') {
+                statusBar.textContent = message;
+                statusBar.classList.remove('text-red-400', 'text-green-400', 'text-gray-300');
+                if (type === 'error') {
+                    statusBar.classList.add('text-red-400');
+                } else if (type === 'success') {
+                    statusBar.classList.add('text-green-400');
+                } else {
+                    statusBar.classList.add('text-gray-300');
+                }
+            }
+
+            /**
+             * Fetches file lists from the backend and updates the UI.
+             */
+            async function refreshFileLists() {
+                try {
+                    const response = await fetch(`${API_BASE_URL}/api/files`);
+                    if (!response.ok) {
+                        throw new Error(`Server error: ${response.statusText}`);
+                    }
+                    const data = await response.json();
+                    
+                    // Update labels
+                    dirALabel.textContent = `Directory A: (${data.dir_a.name})`;
+                    dirBLabel.textContent = `Directory B: (${data.dir_b.name})`;
+                    
+                    // Update lists
+                    renderFileList(dirAList, data.dir_a.files);
+                    renderFileList(dirBList, data.dir_b.files);
+
+                } catch (error) {
+                    console.error('Error fetching files:', error);
+                    updateStatus('Error connecting to backend server.', 'error');
+                }
+            }
+
+            /**
+             * Renders a list of files into a target DOM element.
+             * @param {HTMLElement} element - The container element.
+             * @param {string[]} files - An array of filenames.
+             */
+            function renderFileList(element, files) {
+                element.innerHTML = ''; // Clear existing list
+                if (files.length === 0) {
+                    element.innerHTML = '<div class="file-item text-gray-500 italic">No files found.</div>';
+                } else {
+                    files.forEach(file => {
+                        const fileEl = document.createElement('div');
+                        fileEl.className = 'file-item';
+                        fileEl.textContent = file;
+                        element.appendChild(fileEl);
+                    });
+                }
+            }
+
+            /**
+             * Sends a move command to the backend.
+             * @param {string} filename - The file to move.
+             * @param {'left' | 'right'} direction - The direction to move.
+             */
+            async function moveFile(filename, direction) {
+                try {
+                    const response = await fetch(`${API_BASE_URL}/api/move`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({ file: filename, direction: direction }),
+                    });
+                    
+                    const result = await response.json();
+
+                    if (result.success) {
+                        updateStatus(result.message, 'success');
+                        await refreshFileLists(); // Refresh UI on success
+                    } else {
+                        updateStatus(result.message, 'error');
+                    }
+
+                } catch (error) {
+                    console.error('Error moving file:', error);
+                    updateStatus('Error sending command to server.', 'error');
+                }
+            }
+            
+            /**
+             * Parses the recognized speech text into a command.
+             * @param {string} text - The speech text.
+             */
+            function parseCommand(text) {
+                const command = text.toLowerCase().trim();
+                
+                if (command.startsWith('move ')) {
+                    let direction = null;
+                    let endOfFileIndex = -1;
+
+                    if (command.includes(' to right')) {
+                        direction = 'right';
+                        endOfFileIndex = command.lastIndexOf(' to right');
+                    } else if (command.includes(' to left')) {
+                        direction = 'left';
+                        endOfFileIndex = command.lastIndexOf(' to left');
+                    }
+                    
+                    if (direction && endOfFileIndex > 5) {
+                        const filename = command.substring(5, endOfFileIndex).trim();
+                        if (filename) {
+                            updateStatus(`Moving "${filename}" to ${direction}...`, 'info');
+                            moveFile(filename, direction);
+                        } else {
+                            updateStatus('Invalid command: No filename specified.', 'error');
+                        }
+                    } else {
+                        updateStatus(`Invalid command: "${text}"`, 'error');
+                    }
+                } else {
+                    updateStatus(`Command not understood: "${text}"`, 'error');
+                }
+            }
+
+            // --- Event Listeners for Speech Recognition ---
+
+            recognition.onstart = () => {
+                isListening = true;
+                listenButtonText.textContent = 'Listening...';
+                listenButton.classList.add('bg-red-600', 'hover:bg-red-700', 'listening-pulse');
+                listenButton.classList.remove('bg-blue-600', 'hover:bg-blue-700');
+                updateStatus('Listening...', 'info');
+            };
+
+            recognition.onend = () => {
+                isListening = false;
+                listenButtonText.textContent = 'Start Listening';
+                listenButton.classList.remove('bg-red-600', 'hover:bg-red-700', 'listening-pulse');
+                listenButton.classList.add('bg-blue-600', 'hover:bg-blue-700');
+            };
+
+            recognition.onerror = (event) => {
+                if (event.error === 'no-speech') {
+                    updateStatus('No speech detected. Try again.', 'error');
+                } else if (event.error === 'audio-capture') {
+                    updateStatus('Microphone error. Check permissions.', 'error');
+                } else if (event.error === 'not-allowed') {
+                    updateStatus('Microphone access denied.', 'error');
+                } else {
+                    updateStatus(`Speech error: ${event.error}`, 'error');
+                }
+            };
+            
+            recognition.onresult = (event) => {
+                const transcript = event.results[0][0].transcript;
+                updateStatus(`Heard: "${transcript}"`, 'info');
+                parseCommand(transcript);
+            };
+
+            // --- Button Click Handler ---
+            listenButton.addEventListener('click', () => {
+                if (isListening) {
+                    recognition.stop();
+                } else {
+                    try {
+                        recognition.start();
+                    } catch (e) {
+                        console.error("Error starting recognition: ", e);
+                        updateStatus("Could not start listener. Is it already running?", "error");
+                    }
+                }
+            });
+
+            // --- Initial Load ---
+            refreshFileLists();
+            updateStatus('Click "Start Listening" to begin.', 'info');
+        });
+    </script>
+</body>
+</html>
